@@ -57,6 +57,10 @@ The build creates `public/index.html` from the Pyxel app before Wrangler
 deploys the page and WebSocket endpoint. The generated page loads the Pyxel Web
 runtime from `kitao.dev`.
 
+For Cloudflare Preview deployments, use `npx wrangler preview` as the Preview
+command. The Wrangler configuration declares a Preview-specific Durable Object
+binding so preview instances can use isolated room storage.
+
 ## Quality checks
 
 ```sh

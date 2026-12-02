@@ -21,4 +21,14 @@
       "new_sqlite_classes": ["GameRoom"],
     },
   ],
+  "previews": {
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "ROOMS",
+          "class_name": "GameRoom",
+        },
+      ],
+    },
+  },
 }
