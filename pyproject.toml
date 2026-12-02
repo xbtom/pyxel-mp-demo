@@ -1,0 +1,40 @@
+[project]
+name = "pyxel-mp-demo"
+version = "0.1.0"
+description = "A small Pyxel multiplayer platformer demo for Cloudflare Workers"
+requires-python = ">=3.12"
+dependencies = [
+    "pyxel>=3.0.5",
+]
+
+[project.scripts]
+pyxel-mp-demo = "pyxel_mp_demo:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "websockets>=17.4",
+]
+
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+extraPaths = ["src/pyxel_mp_demo"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+stubPath = "typings"
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.format]
+quote-style = "double"
