@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from pyxel_mp_demo.web import guard_browser_tab_shortcuts
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_DIR = ROOT / "src" / "pyxel_mp_demo"
@@ -37,7 +38,10 @@ def main() -> None:
             check=True,
             cwd=build_dir,
         )
-        shutil.copyfile(build_dir / f"{APP_NAME}.html", PUBLIC_DIR / "index.html")
+        html = (build_dir / f"{APP_NAME}.html").read_text(encoding="utf-8")
+        (PUBLIC_DIR / "index.html").write_text(
+            guard_browser_tab_shortcuts(html), encoding="utf-8"
+        )
 
 
 if __name__ == "__main__":

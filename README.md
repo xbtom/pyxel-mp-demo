@@ -38,6 +38,9 @@ Players using the same room name see each other. The browser defaults to
 **A/D** or **Left/Right** to move, **W/Space/Up** to jump, and **S/Down** to
 drop through one-way platforms.
 
+Browser `Alt`+number shortcuts are kept out of Pyxel's built-in capture
+shortcuts, so switching tabs will not download screenshots or GIFs.
+
 ## Deploy to Cloudflare
 
 Authenticate Wrangler once, then deploy:
