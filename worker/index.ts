@@ -8,6 +8,7 @@ export interface Env {
 interface PlayerState {
   id: string;
   color: number;
+  p2pReady: boolean;
   x: number;
   y: number;
   vx: number;
@@ -58,6 +59,7 @@ export class GameRoom extends DurableObject<Env> {
     const player: PlayerState = {
       id: `P${playerNumber}`,
       color: PLAYER_COLORS[(playerNumber - 1) % PLAYER_COLORS.length],
+      p2pReady: false,
       x: 40 + ((playerNumber - 1) % 6) * 32,
       y: 118,
       vx: 0,
@@ -100,7 +102,7 @@ export class GameRoom extends DurableObject<Env> {
     ws: WebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
-    if (typeof message !== "string" || message.length > 4096) {
+    if (typeof message !== "string" || message.length > 16 * 1024) {
       return;
     }
 
@@ -124,18 +126,70 @@ export class GameRoom extends DurableObject<Env> {
       return;
     }
 
-    if (data.type !== "state") {
+    const current = ws.deserializeAttachment() as PlayerState | null;
+    if (!current) {
       return;
     }
 
-    const current = ws.deserializeAttachment() as PlayerState | null;
-    if (!current) {
+    if (data.type === "peer-ready") {
+      current.p2pReady = true;
+      ws.serializeAttachment(current);
+
+      const peers: string[] = [];
+      for (const sock of this.ctx.getWebSockets()) {
+        if (sock === ws) continue;
+        const peer = sock.deserializeAttachment() as PlayerState | null;
+        if (!peer?.id) continue;
+        if (peer.p2pReady) peers.push(peer.id);
+        try {
+          sock.send(JSON.stringify({ type: "peer-ready", id: current.id }));
+        } catch {
+          // Ignore sockets that are already closing
+        }
+      }
+      ws.send(JSON.stringify({ type: "peer-list", peers }));
+      return;
+    }
+
+    if (data.type === "signal") {
+      const targetId = data.to;
+      if (
+        typeof targetId !== "string" ||
+        targetId.length > 32 ||
+        !data.signal ||
+        typeof data.signal !== "object"
+      ) {
+        return;
+      }
+
+      for (const sock of this.ctx.getWebSockets()) {
+        if (sock === ws) continue;
+        const peer = sock.deserializeAttachment() as PlayerState | null;
+        if (peer?.id !== targetId || !peer.p2pReady) continue;
+        try {
+          sock.send(
+            JSON.stringify({
+              type: "signal",
+              from: current.id,
+              signal: data.signal,
+            }),
+          );
+        } catch {
+          // Ignore sockets that are already closing
+        }
+        return;
+      }
+      return;
+    }
+
+    if (data.type !== "state") {
       return;
     }
 
     const next: PlayerState = {
       id: current.id,
       color: current.color,
+      p2pReady: current.p2pReady,
       x: Number.isFinite(data.x) ? clamp(Number(data.x), 4, 244) : current.x,
       y: Number.isFinite(data.y) ? clamp(Number(data.y), 0, 118) : current.y,
       vx: Number.isFinite(data.vx)

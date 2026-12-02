@@ -231,7 +231,8 @@ class App:
             else 8
         )
         total_players = 1 + len(self.net.remote_players)
-        left_text = f"{self.net.status} ({total_players})"
+        transport = "P2P" if self.net.using_p2p else "WS"
+        left_text = f"{self.net.status} ({total_players}) {transport}"
         pyxel.text(5, 3, left_text, status_color)
 
         right_parts = [f"ROOM:{self.net.room}"]

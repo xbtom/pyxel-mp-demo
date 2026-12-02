@@ -8,7 +8,7 @@ import queue
 import sys
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from js import WebSocket as BrowserWebSocket  # type: ignore
@@ -76,6 +76,11 @@ class MultiplayerClient:
         # Browser WebSocket fields
         self._ws: BrowserWebSocket | None = None
         self._proxies: list[_Proxy] = []
+        self._rtc_manager: Any = None
+        self._rtc_proxies: list[_Proxy] = []
+        self._rtc_enabled = False
+        self._rtc_peers: set[str] = set()
+        self._rtc_connected: set[str] = set()
 
         # Desktop WebSocket fields
         self._desktop_outgoing: queue.SimpleQueue[str] | None = None
@@ -91,8 +96,10 @@ class MultiplayerClient:
             self._connect_desktop()
 
     def _connect_emscripten(self) -> None:
-        from js import WebSocket  # type: ignore
+        from js import WebSocket, window  # type: ignore
         from pyodide.ffi import create_proxy  # type: ignore
+
+        self._setup_rtc_bridge(window, create_proxy)
 
         for proxy in self._proxies:
             proxy.destroy()
@@ -105,6 +112,8 @@ class MultiplayerClient:
             self._reconnect_delay = 1.0
             self._last_ping_at = time.monotonic()
             self._send_raw(json.dumps({"type": "ping", "t": time.time()}))
+            if self._rtc_enabled:
+                self._send_raw(json.dumps({"type": "peer-ready"}))
 
         def on_message(event) -> None:
             try:
@@ -134,6 +143,80 @@ class MultiplayerClient:
         ws.onclose = p_close
         ws.onerror = p_err
         self._ws = ws
+
+    def _setup_rtc_bridge(self, window: Any, create_proxy: Any) -> None:
+        if self._rtc_manager is not None:
+            return
+
+        try:
+            manager = window.pyxelRtc
+            if not bool(manager.supported):
+                return
+
+            def on_signal(peer_id: str, raw_signal: str) -> None:
+                try:
+                    signal = json.loads(raw_signal)
+                except json.JSONDecodeError:
+                    return
+                self._send_raw(
+                    json.dumps({"type": "signal", "to": peer_id, "signal": signal})
+                )
+
+            def on_data(_peer_id: str, raw_message: str) -> None:
+                try:
+                    msg = json.loads(raw_message)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    return
+                if isinstance(msg, dict):
+                    self._incoming.put(msg)
+
+            def on_state(peer_id: str, state: str) -> None:
+                if state == "connected":
+                    self._rtc_connected.add(peer_id)
+                else:
+                    self._rtc_connected.discard(peer_id)
+
+            callbacks = [
+                create_proxy(on_signal),
+                create_proxy(on_data),
+                create_proxy(on_state),
+            ]
+            manager.setCallbacks(*callbacks)
+            self._rtc_manager = manager
+            self._rtc_proxies = callbacks
+            self._rtc_enabled = True
+        except Exception as exc:
+            logger.warning("WebRTC unavailable; using WebSocket relay: %s", exc)
+
+    def _start_rtc_peer(self, peer_id: str) -> None:
+        if (
+            not self._rtc_enabled
+            or not self.player_id
+            or not peer_id
+            or peer_id == self.player_id
+        ):
+            return
+        self._rtc_peers.add(peer_id)
+        self._rtc_manager.startPeer(peer_id, self.player_id < peer_id)
+
+    def _clear_rtc_peers(self) -> None:
+        self._rtc_peers.clear()
+        self._rtc_connected.clear()
+        if self._rtc_manager is not None:
+            self._rtc_manager.close()
+
+    def _use_rtc(self) -> bool:
+        remote_ids = set(self.remote_players)
+        return (
+            self._rtc_enabled
+            and bool(remote_ids)
+            and remote_ids == self._rtc_peers
+            and remote_ids <= self._rtc_connected
+        )
+
+    @property
+    def using_p2p(self) -> bool:
+        return self._use_rtc()
 
     def _connect_desktop(self) -> None:
         import asyncio
@@ -251,6 +334,8 @@ class MultiplayerClient:
     def _handle_message(self, msg: dict) -> None:
         msg_type = msg.get("type")
         if msg_type == "welcome":
+            if self.player_id is not None:
+                self._clear_rtc_peers()
             self.player_id = str(msg.get("id", "P?"))
             self.player_color = int(msg.get("color", 8))
             self.room = str(msg.get("room", "lobby"))
@@ -261,6 +346,29 @@ class MultiplayerClient:
                 for pid, pdata in players.items():
                     if pid != self.player_id and isinstance(pdata, dict):
                         self._upsert_remote(pid, pdata, snap=True)
+        elif msg_type == "peer-list":
+            peers = msg.get("peers", [])
+            if isinstance(peers, list):
+                for peer_id in peers:
+                    if isinstance(peer_id, str):
+                        self._start_rtc_peer(peer_id)
+        elif msg_type == "peer-ready":
+            peer_id = msg.get("id")
+            if isinstance(peer_id, str):
+                self._start_rtc_peer(peer_id)
+        elif msg_type == "signal":
+            peer_id = msg.get("from")
+            signal = msg.get("signal")
+            if (
+                self._rtc_enabled
+                and isinstance(peer_id, str)
+                and isinstance(signal, dict)
+            ):
+                self._start_rtc_peer(peer_id)
+                try:
+                    self._rtc_manager.handleSignal(peer_id, json.dumps(signal))
+                except Exception as exc:
+                    logger.warning("WebRTC signal dispatch failed: %s", exc)
         elif msg_type in ("join", "state"):
             pdata = msg.get("player")
             if isinstance(pdata, dict):
@@ -270,6 +378,10 @@ class MultiplayerClient:
         elif msg_type == "leave":
             pid = str(msg.get("id", ""))
             self.remote_players.pop(pid, None)
+            self._rtc_peers.discard(pid)
+            self._rtc_connected.discard(pid)
+            if self._rtc_manager is not None:
+                self._rtc_manager.removePeer(pid)
         elif msg_type == "pong":
             sent_t = msg.get("t")
             if isinstance(sent_t, (int, float)):
@@ -318,7 +430,8 @@ class MultiplayerClient:
         on_ground: bool,
         force: bool = False,
     ) -> None:
-        if not self._is_open():
+        use_rtc = self._use_rtc()
+        if not use_rtc and not self._is_open():
             return
 
         rounded = (
@@ -339,8 +452,23 @@ class MultiplayerClient:
 
         self._last_payload = rounded
         self._last_sent_at = now
-        self._send_raw(
-            json.dumps(
+        if use_rtc:
+            payload = json.dumps(
+                {
+                    "type": "state",
+                    "player": {
+                        "id": self.player_id,
+                        "color": self.player_color,
+                        "x": rounded[0],
+                        "y": rounded[1],
+                        "vx": rounded[2],
+                        "vy": rounded[3],
+                        "facing": facing,
+                        "onGround": on_ground,
+                    },
+                }
+            )
+            relay_payload = json.dumps(
                 {
                     "type": "state",
                     "x": rounded[0],
@@ -351,4 +479,21 @@ class MultiplayerClient:
                     "onGround": on_ground,
                 }
             )
-        )
+            for peer_id in self._rtc_peers:
+                if not bool(self._rtc_manager.send(peer_id, payload)):
+                    self._send_raw(relay_payload)
+                    break
+        else:
+            self._send_raw(
+                json.dumps(
+                    {
+                        "type": "state",
+                        "x": rounded[0],
+                        "y": rounded[1],
+                        "vx": rounded[2],
+                        "vy": rounded[3],
+                        "facing": facing,
+                        "onGround": on_ground,
+                    }
+                )
+            )

@@ -11,6 +11,8 @@ def test_alt_digit_shortcuts_are_intercepted_before_pyxel_runtime() -> None:
     assert guarded_html.index("stopImmediatePropagation") < guarded_html.index(
         'src="pyxel.js"'
     )
+    assert guarded_html.index("window.pyxelRtc") < guarded_html.index('src="pyxel.js"')
+    assert "RTCPeerConnection" in guarded_html
     assert "event.preventDefault" not in guarded_html
 
 
