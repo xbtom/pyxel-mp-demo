@@ -36,28 +36,35 @@ export class GameRoom extends DurableObject<Env> {
     const url = new URL(request.url);
     const room = sanitizeRoomName(url.searchParams.get("room"));
 
-    const seq = ((await this.ctx.storage.get<number>("seq")) ?? 0) + 1;
-    await this.ctx.storage.put("seq", seq);
+    const existingPlayers: Record<string, PlayerState> = {};
+    const usedPlayerNumbers = new Set<number>();
+    const existingSockets = this.ctx.getWebSockets();
+    for (const sock of existingSockets) {
+      const attached = sock.deserializeAttachment() as PlayerState | null;
+      if (attached?.id) {
+        existingPlayers[attached.id] = attached;
+        const match = /^P([1-9]\d*)$/.exec(attached.id);
+        if (match) {
+          usedPlayerNumbers.add(Number(match[1]));
+        }
+      }
+    }
+
+    let playerNumber = 1;
+    while (usedPlayerNumbers.has(playerNumber)) {
+      playerNumber += 1;
+    }
 
     const player: PlayerState = {
-      id: `P${seq}`,
-      color: PLAYER_COLORS[(seq - 1) % PLAYER_COLORS.length],
-      x: 40 + ((seq - 1) % 6) * 32,
+      id: `P${playerNumber}`,
+      color: PLAYER_COLORS[(playerNumber - 1) % PLAYER_COLORS.length],
+      x: 40 + ((playerNumber - 1) % 6) * 32,
       y: 118,
       vx: 0,
       vy: 0,
       facing: 1,
       onGround: true,
     };
-
-    const existingPlayers: Record<string, PlayerState> = {};
-    const existingSockets = this.ctx.getWebSockets();
-    for (const sock of existingSockets) {
-      const attached = sock.deserializeAttachment() as PlayerState | null;
-      if (attached?.id) {
-        existingPlayers[attached.id] = attached;
-      }
-    }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
